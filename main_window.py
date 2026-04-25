@@ -250,6 +250,8 @@ class SettingsDialog(QDialog):
 class VersionHistoryDialog(QDialog):
     """版本历史对话框"""
 
+    rollback_succeeded = pyqtSignal(str)
+
     def __init__(self, file_path: str, version_manager: VersionManager, parent=None):
         super().__init__(parent)
         self.file_path = file_path
@@ -332,6 +334,7 @@ class VersionHistoryDialog(QDialog):
 
             if success:
                 QMessageBox.information(self, "成功", "文件已成功回滚。")
+                self.rollback_succeeded.emit(self.file_path)
                 self.accept()
             else:
                 QMessageBox.warning(self, "失败", "回滚操作失败。")
@@ -634,7 +637,7 @@ class CloudFileWidget(QWidget):
                 if relative == ".":
                     display_path = str(self.root_path)
                 else:
-                    display_path = f"{self.root_path}\\{relative}"
+                    display_path = str(self.root_path / relative)
                 self.path_label.setText(display_path)
             except ValueError:
                 self.path_label.setText(str(self.current_path) if self.current_path else "")
@@ -755,6 +758,7 @@ class CloudFileWidget(QWidget):
 
     def _show_history(self, file_path: str):
         dialog = VersionHistoryDialog(file_path, self.version_manager, self)
+        dialog.rollback_succeeded.connect(self.refresh)
         dialog.exec_()
 
     def _show_context_menu(self, pos):

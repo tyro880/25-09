@@ -216,22 +216,8 @@ class SyncEngine(QObject):
         state_file = self.config.app_data_dir / "sync_state.json"
         self.sync_state = SyncState(state_file)
 
-        self._callbacks: Dict[str, List[Callable]] = {
-            "task_started": [],
-            "task_progress": [],
-            "task_completed": [],
-            "task_failed": [],
-            "conflict_detected": [],
-            "sync_completed": [],
-        }
-
-    def connect_callback(self, event: str, callback: Callable):
-        """连接回调函数（兼容旧接口）"""
-        if event in self._callbacks:
-            self._callbacks[event].append(callback)
-
     def _emit_callback(self, event: str, *args, **kwargs):
-        """触发回调（使用信号槽机制，跨线程安全）"""
+        """触发信号（跨线程安全）"""
         if event == "task_started" and args:
             self.task_started.emit(args[0])
         elif event == "task_progress" and args:
@@ -244,13 +230,6 @@ class SyncEngine(QObject):
             self.conflict_detected.emit(args[0])
         elif event == "sync_completed":
             self.sync_completed.emit()
-
-        if event in self._callbacks:
-            for callback in self._callbacks[event]:
-                try:
-                    callback(*args, **kwargs)
-                except Exception as e:
-                    self.logger.error(f"回调执行失败: {e}")
 
     def start(self):
         """启动同步引擎"""
