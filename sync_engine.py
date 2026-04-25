@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler, FileSystemEvent
 
+from PyQt5.QtCore import QObject, pyqtSignal
+
 from config_manager import ConfigManager
 from logger import get_logger
 from utils import (
@@ -178,10 +180,18 @@ class ChangeHandler(FileSystemEventHandler):
                 self.logger.error(f"处理文件变更失败: {e}")
 
 
-class SyncEngine:
+class SyncEngine(QObject):
     """同步引擎"""
 
+    task_started = pyqtSignal(object)
+    task_progress = pyqtSignal(object)
+    task_completed = pyqtSignal(object)
+    task_failed = pyqtSignal(object)
+    conflict_detected = pyqtSignal(object)
+    sync_completed = pyqtSignal()
+
     def __init__(self):
+        super().__init__()
         self.config = ConfigManager()
         self.logger = get_logger()
         self.version_manager = VersionManager()
@@ -216,12 +226,25 @@ class SyncEngine:
         }
 
     def connect_callback(self, event: str, callback: Callable):
-        """连接回调函数"""
+        """连接回调函数（兼容旧接口）"""
         if event in self._callbacks:
             self._callbacks[event].append(callback)
 
     def _emit_callback(self, event: str, *args, **kwargs):
-        """触发回调"""
+        """触发回调（使用信号槽机制，跨线程安全）"""
+        if event == "task_started" and args:
+            self.task_started.emit(args[0])
+        elif event == "task_progress" and args:
+            self.task_progress.emit(args[0])
+        elif event == "task_completed" and args:
+            self.task_completed.emit(args[0])
+        elif event == "task_failed" and args:
+            self.task_failed.emit(args[0])
+        elif event == "conflict_detected" and args:
+            self.conflict_detected.emit(args[0])
+        elif event == "sync_completed":
+            self.sync_completed.emit()
+
         if event in self._callbacks:
             for callback in self._callbacks[event]:
                 try:
@@ -485,7 +508,13 @@ class SyncEngine:
     def _detect_conflict(
         self, relative_path: str, local_path: Optional[Path], cloud_path: Optional[Path], operation: str
     ) -> Optional[ConflictInfo]:
-        """检测冲突"""
+        """检测冲突
+        
+        冲突规则：
+        1. 只有两边都修改了且都与上次同步不同时才弹窗
+        2. 首次同步（last_hash is None）不弹窗，直接单向同步
+        3. 删除操作中，只有当另一边也修改了才是冲突
+        """
         last_hash = self.sync_state.get_last_hash(relative_path)
 
         local_exists = local_path is not None and local_path.exists()
@@ -500,17 +529,15 @@ class SyncEngine:
             cloud_hash = get_file_hash(str(cloud_path))
 
         if not local_exists and not cloud_exists:
-            return ConflictInfo(
-                conflict_type=ConflictType.BOTH_DELETED,
-                relative_path=relative_path,
-                local_info=None,
-                remote_info=None,
-                local_hash=None,
-                remote_hash=None,
-                last_sync_hash=last_hash,
-            )
+            return None
 
         if not local_exists and cloud_exists:
+            if last_hash is None:
+                return None
+
+            if cloud_hash == last_hash:
+                return None
+
             return ConflictInfo(
                 conflict_type=ConflictType.DELETED_LOCAL,
                 relative_path=relative_path,
@@ -522,6 +549,12 @@ class SyncEngine:
             )
 
         if local_exists and not cloud_exists:
+            if last_hash is None:
+                return None
+
+            if local_hash == last_hash:
+                return None
+
             return ConflictInfo(
                 conflict_type=ConflictType.DELETED_REMOTE,
                 relative_path=relative_path,
@@ -534,17 +567,12 @@ class SyncEngine:
 
         if local_hash and cloud_hash and local_hash != cloud_hash:
             if last_hash is None:
-                return ConflictInfo(
-                    conflict_type=ConflictType.CONTENT_MODIFIED,
-                    relative_path=relative_path,
-                    local_info=get_file_info(str(local_path)),
-                    remote_info=get_file_info(str(cloud_path)),
-                    local_hash=local_hash,
-                    remote_hash=cloud_hash,
-                    last_sync_hash=None,
-                )
+                return None
 
-            if local_hash != last_hash and cloud_hash != last_hash:
+            local_modified = local_hash != last_hash
+            cloud_modified = cloud_hash != last_hash
+
+            if local_modified and cloud_modified:
                 return ConflictInfo(
                     conflict_type=ConflictType.CONTENT_MODIFIED,
                     relative_path=relative_path,

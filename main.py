@@ -55,9 +55,9 @@ class SyncApplication:
         self.tray_icon.show_main_window.connect(self._show_main_window)
         self.tray_icon.exit_app.connect(self._exit_app)
 
-        self.sync_engine.connect_callback("task_started", self._on_task_started)
-        self.sync_engine.connect_callback("task_completed", self._on_task_completed)
-        self.sync_engine.connect_callback("conflict_detected", self._on_conflict_detected)
+        self.sync_engine.task_started.connect(self._on_task_started)
+        self.sync_engine.task_completed.connect(self._on_task_completed)
+        self.sync_engine.conflict_detected.connect(self._on_conflict_detected)
 
     def _show_main_window(self):
         """显示主窗口"""

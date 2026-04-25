@@ -566,60 +566,173 @@ class TaskTableWidget(QTableWidget):
         self._tasks = new_tasks
 
 
-class CloudFileWidget(QTableWidget):
-    """云端文件列表组件"""
+class CloudFileWidget(QWidget):
+    """云端文件列表组件（支持目录导航）"""
 
     def __init__(self, cloud_path: Path, version_manager: VersionManager, parent=None):
         super().__init__(parent)
-        self.cloud_path = cloud_path
+        self.root_path = cloud_path
+        self.current_path = cloud_path
         self.version_manager = version_manager
         self.parent_window = parent
 
-        self.setColumnCount(5)
-        self.setHorizontalHeaderLabels([
+        self._init_ui()
+
+    def _init_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+
+        nav_layout = QHBoxLayout()
+        nav_layout.setSpacing(5)
+
+        self.back_btn = QPushButton("← 返回上级")
+        self.back_btn.clicked.connect(self._go_back)
+        self.back_btn.setEnabled(False)
+        nav_layout.addWidget(self.back_btn)
+
+        self.path_label = QLabel()
+        self.path_label.setStyleSheet("font-family: Consolas; color: #666;")
+        nav_layout.addWidget(self.path_label, 1)
+
+        self.refresh_btn = QPushButton("刷新")
+        self.refresh_btn.clicked.connect(self.refresh)
+        nav_layout.addWidget(self.refresh_btn)
+
+        layout.addLayout(nav_layout)
+
+        self.table = QTableWidget()
+        self.table.setColumnCount(5)
+        self.table.setHorizontalHeaderLabels([
             "名称", "类型", "大小", "修改时间", "操作"
         ])
-        self.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
-        self.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)
-        self.horizontalHeader().setSectionResizeMode(3, QHeaderView.Fixed)
-        self.horizontalHeader().setSectionResizeMode(4, QHeaderView.Fixed)
-        self.setColumnWidth(1, 60)
-        self.setColumnWidth(2, 80)
-        self.setColumnWidth(3, 150)
-        self.setColumnWidth(4, 100)
-        self.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.setAlternatingRowColors(True)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)
+        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Fixed)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Fixed)
+        self.table.setColumnWidth(1, 60)
+        self.table.setColumnWidth(2, 80)
+        self.table.setColumnWidth(3, 150)
+        self.table.setColumnWidth(4, 100)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setAlternatingRowColors(True)
+        self.table.doubleClicked.connect(self._on_double_clicked)
 
-        self.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.customContextMenuRequested.connect(self._show_context_menu)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._show_context_menu)
+
+        layout.addWidget(self.table)
+
+        self._update_path_label()
+
+    def _update_path_label(self):
+        if self.current_path and self.root_path:
+            try:
+                relative = str(self.current_path.relative_to(self.root_path))
+                if relative == ".":
+                    display_path = str(self.root_path)
+                else:
+                    display_path = f"{self.root_path}\\{relative}"
+                self.path_label.setText(display_path)
+            except ValueError:
+                self.path_label.setText(str(self.current_path) if self.current_path else "")
+        else:
+            self.path_label.setText("")
+
+        if self.current_path and self.root_path:
+            is_root = self.current_path == self.root_path
+            self.back_btn.setEnabled(not is_root)
+        else:
+            self.back_btn.setEnabled(False)
+
+    def _go_back(self):
+        if not self.current_path or not self.root_path:
+            return
+
+        if self.current_path == self.root_path:
+            return
+
+        parent = self.current_path.parent
+        if parent:
+            self.current_path = parent
+            self._update_path_label()
+            self.refresh()
+
+    def _on_double_clicked(self, index):
+        if not index.isValid():
+            return
+
+        row = index.row()
+        name_item = self.table.item(row, 0)
+        if not name_item:
+            return
+
+        file_name = name_item.text()
+
+        if file_name == "..":
+            self._go_back()
+            return
+
+        if not self.current_path:
+            return
+
+        item_path = self.current_path / file_name
+
+        if item_path.is_dir():
+            self.current_path = item_path
+            self._update_path_label()
+            self.refresh()
 
     def refresh(self):
-        self.setRowCount(0)
+        self.table.setRowCount(0)
 
-        if not self.cloud_path or not self.cloud_path.exists():
+        if not self.current_path or not self.current_path.exists():
             return
 
         try:
-            items = sorted(self.cloud_path.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
+            items = sorted(self.current_path.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
 
-            self.setRowCount(len(items))
+            has_parent = self.current_path != self.root_path
+            total_rows = len(items) + (1 if has_parent else 0)
 
-            for row, item_path in enumerate(items):
+            self.table.setRowCount(total_rows)
+
+            row_offset = 0
+            if has_parent:
+                up_item = QTableWidgetItem("..")
+                up_item.setForeground(QBrush(QColor("#3498db")))
+                self.table.setItem(0, 0, up_item)
+
+                type_item = QTableWidgetItem("返回上级")
+                type_item.setForeground(QBrush(QColor("#3498db")))
+                self.table.setItem(0, 1, type_item)
+
+                for col in range(2, 5):
+                    empty_item = QTableWidgetItem("")
+                    self.table.setItem(0, col, empty_item)
+
+                row_offset = 1
+
+            for i, item_path in enumerate(items):
+                row = i + row_offset
+
                 name_item = QTableWidgetItem(item_path.name)
-                self.setItem(row, 0, name_item)
+                if item_path.is_dir():
+                    name_item.setForeground(QBrush(QColor("#2980b9")))
+                self.table.setItem(row, 0, name_item)
 
                 type_text = "文件夹" if item_path.is_dir() else item_path.suffix.upper()
                 type_item = QTableWidgetItem(type_text)
-                self.setItem(row, 1, type_item)
+                self.table.setItem(row, 1, type_item)
 
                 if item_path.is_file():
                     size_text = format_size(item_path.stat().st_size)
                 else:
                     size_text = "--"
                 size_item = QTableWidgetItem(size_text)
-                self.setItem(row, 2, size_item)
+                self.table.setItem(row, 2, size_item)
 
                 try:
                     mtime = datetime.fromtimestamp(item_path.stat().st_mtime)
@@ -627,15 +740,15 @@ class CloudFileWidget(QTableWidget):
                 except (OSError, Exception):
                     time_text = "--"
                 time_item = QTableWidgetItem(time_text)
-                self.setItem(row, 3, time_item)
+                self.table.setItem(row, 3, time_item)
 
                 if item_path.is_file():
                     history_btn = QPushButton("版本历史")
                     history_btn.clicked.connect(lambda checked, p=str(item_path): self._show_history(p))
-                    self.setCellWidget(row, 4, history_btn)
+                    self.table.setCellWidget(row, 4, history_btn)
                 else:
                     empty_item = QTableWidgetItem("")
-                    self.setItem(row, 4, empty_item)
+                    self.table.setItem(row, 4, empty_item)
 
         except (PermissionError, OSError, Exception):
             pass
@@ -645,17 +758,23 @@ class CloudFileWidget(QTableWidget):
         dialog.exec_()
 
     def _show_context_menu(self, pos):
-        index = self.indexAt(pos)
+        index = self.table.indexAt(pos)
         if not index.isValid():
             return
 
         row = index.row()
-        name_item = self.item(row, 0)
+        name_item = self.table.item(row, 0)
         if not name_item:
             return
 
         file_name = name_item.text()
-        file_path = self.cloud_path / file_name
+        if file_name == "..":
+            return
+
+        if not self.current_path:
+            return
+
+        file_path = self.current_path / file_name
 
         menu = QMenu(self)
 
@@ -663,7 +782,23 @@ class CloudFileWidget(QTableWidget):
             history_action = menu.addAction("版本历史")
             history_action.triggered.connect(lambda: self._show_history(str(file_path)))
 
-        menu.exec_(self.viewport().mapToGlobal(pos))
+        if file_path.is_dir():
+            open_action = menu.addAction("进入目录")
+            open_action.triggered.connect(lambda: self._navigate_to(file_path))
+
+        menu.exec_(self.table.viewport().mapToGlobal(pos))
+
+    def _navigate_to(self, path: Path):
+        if path.is_dir():
+            self.current_path = path
+            self._update_path_label()
+            self.refresh()
+
+    def set_root_path(self, path: Path):
+        self.root_path = path
+        self.current_path = path
+        self._update_path_label()
+        self.refresh()
 
 
 class MainWindow(QMainWindow):
@@ -739,7 +874,6 @@ class MainWindow(QMainWindow):
 
         cloud_dir = self.config.cloud_dir
         self.cloud_table = CloudFileWidget(cloud_dir, self.version_manager, self)
-        self.cloud_table.doubleClicked.connect(self._on_cloud_item_double_clicked)
         right_layout.addWidget(self.cloud_table)
 
         cloud_btn_layout = QHBoxLayout()
@@ -829,11 +963,11 @@ class MainWindow(QMainWindow):
         self.statusbar.addPermanentWidget(self.last_sync_label)
 
     def _connect_callbacks(self):
-        self.sync_engine.connect_callback("task_started", self._on_task_started)
-        self.sync_engine.connect_callback("task_progress", self._on_task_progress)
-        self.sync_engine.connect_callback("task_completed", self._on_task_completed)
-        self.sync_engine.connect_callback("task_failed", self._on_task_failed)
-        self.sync_engine.connect_callback("conflict_detected", self._on_conflict_detected)
+        self.sync_engine.task_started.connect(self._on_task_started)
+        self.sync_engine.task_progress.connect(self._on_task_progress)
+        self.sync_engine.task_completed.connect(self._on_task_completed)
+        self.sync_engine.task_failed.connect(self._on_task_failed)
+        self.sync_engine.conflict_detected.connect(self._on_conflict_detected)
 
     def _restore_geometry(self):
         geo = self.config.window_geometry
